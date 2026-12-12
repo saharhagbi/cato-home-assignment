@@ -1,12 +1,11 @@
 package com.example.nowtime;
 
-import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
-
-import java.time.Instant;
-
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+
+import java.time.Instant;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 class NowControllerTest {
 

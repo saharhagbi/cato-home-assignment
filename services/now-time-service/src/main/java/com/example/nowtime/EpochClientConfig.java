@@ -10,9 +10,8 @@ import org.springframework.web.client.RestClient;
 public class EpochClientConfig {
 
     /**
-     * RestClient pointed at the external epoch service.
-     * The base URL comes from the {@code epoch.base-url} property
-     * (overridable with the EPOCH_BASEURL environment variable).
+     * RestClient pointed at the external epoch service. The base URL comes from the {@code
+     * epoch.base-url} property (overridable with the EPOCH_BASEURL environment variable).
      */
     @Bean
     public RestClient epochRestClient(@Value("${epoch.base-url}") String baseUrl) {
