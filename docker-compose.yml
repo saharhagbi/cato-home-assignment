@@ -1,0 +1,37 @@
+# Local environment: both services, with now-time-service wired to epoch-service.
+# Start with `make up` (or `docker compose up -d --build`).
+# Host ports (bound to 127.0.0.1 only) can be changed: EPOCH_PORT=9081 NOW_PORT=9080 make up
+
+# Hardening shared by both services: no Linux capabilities, no privilege escalation,
+# read-only root filesystem with a writable /tmp (Tomcat's work directory).
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  epoch-service:
+    <<: *hardening
+    build:
+      context: services/epoch-service
+      dockerfile: ../../Dockerfile
+      args: { REVISION: "${REVISION:-unknown}" }
+    image: epoch-service:${TAG:-local}
+    ports: ["127.0.0.1:${EPOCH_PORT:-8081}:8081"]
+
+  now-time-service:
+    <<: *hardening
+    build:
+      context: services/now-time-service
+      dockerfile: ../../Dockerfile
+      args: { REVISION: "${REVISION:-unknown}" }
+    image: now-time-service:${TAG:-local}
+    environment:
+      # Service name on the compose network, not localhost.
+      EPOCH_BASEURL: http://epoch-service:8081
+    ports: ["127.0.0.1:${NOW_PORT:-8080}:8080"]
+    # Start order only. B calls A per request, so a request made while A is still
+    # starting gets a 500 and the next one succeeds; `make up` waits for that.
+    depends_on: [epoch-service]
