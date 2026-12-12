@@ -1,15 +1,23 @@
-# CI for the monorepo. Every job calls the same Makefile targets a developer runs locally.
+# CI for the monorepo. Every step calls a Makefile target, which a developer can run locally too.
 #
-#   pull request  -> format check, then for each affected service: tests, image build, image scan;
-#                    integration tests when any service (or the tests themselves) changed
-#   push to main  -> the same; then, only once every check passed, each affected image is
-#                    published as :<run number> and :latest to a throwaway registry (simulated)
+#   pull request  -> format check; if any service changed: build both images once, unit-test the
+#                    affected services, integration-test the images, scan the affected images
+#   push to main  -> the same, then publish each affected image as :<run number> and :latest to
+#                    a throwaway registry (simulated publishing)
 #
-# Jobs run on separate machines and share nothing, so each builds the images it needs (cheap
-# thanks to Docker's layer cache within a job; sharing images via artifacts would cost more).
+# Design decision: one `services` job, every image built exactly once per run.
+#   The question: the integration test needs BOTH services' images, even when only one service
+#   changed. Where does the unchanged partner's image come from, if the registry is a throwaway
+#   that keeps nothing between runs?
+#   Options were (1) one job per service, each also building its partner (images built twice
+#   when both change), or (2) one job that builds every image once and runs all steps on them.
+#   We chose (2): no image is ever built twice; services run sequentially instead of in parallel.
+#   In a production system the partner would not be built at all: the job would pull its last
+#   released image (e.g. <registry>/now-time-service:latest) from the real registry and test the
+#   changed service against it.
 #
 # Require only the `ci-ok` check in branch protection: it is green exactly when every job
-# that had to run passed, including when a docs-only change skips the service jobs.
+# that had to run passed, including when a docs-only change skips the services job.
 name: CI
 
 on:
@@ -33,7 +41,7 @@ defaults:
     shell: bash
 
 env:
-  # Image tag for this run; also used by the Makefile (TAG).
+  # Image tag for this run; read by the Makefile (TAG).
   TAG: ${{ github.run_number }}
 
 jobs:
@@ -70,53 +78,16 @@ jobs:
           cache: gradle
       - run: make fmt-check
 
-  service:
-    needs: detect
-    if: needs.detect.outputs.services != '[]'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false # one service failing must not hide the other's result
-      matrix:
-        service: ${{ fromJSON(needs.detect.outputs.services) }}
-    env:
-      SERVICES: ${{ matrix.service }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: 21
-          cache: gradle
-
-      - name: Unit tests and coverage gate
-        run: make test
-      - name: Keep test reports of a failed run
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-reports-${{ matrix.service }}
-          path: services/${{ matrix.service }}/build/reports/
-
-      - name: Build image ${{ matrix.service }}:${{ env.TAG }}
-        run: make build
-
-      # Report only: a newly disclosed CVE in a base image should be visible, but must not
-      # block unrelated changes. Scanner errors still fail the step. The scanner runs as a
-      # digest-pinned container rather than a third-party action.
-      - name: Scan image for vulnerabilities (report only)
-        run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
-            image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 \
-            "$SERVICES:$TAG"
-
-  integration:
-    name: Integration tests
-    needs: detect
+  services:
+    name: Build, test, scan and publish
+    # After the format check, so nothing is published from unformatted code.
+    needs: [detect, format]
+    # True whenever a service or the integration tests changed.
     if: needs.detect.outputs.integration == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    env:
+      AFFECTED: ${{ needs.detect.outputs.services }} # may be empty: integration tests only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -124,47 +95,59 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: gradle
-      - name: Containers of both services talking to each other (Testcontainers)
-        run: make integration-test
-      # The same one-command startup a developer uses: proves docker-compose.yml works.
+
+      - name: Build every image once (the integration test needs both)
+        run: make build
+
+      - name: Unit tests and coverage gate (affected services)
+        run: make test SERVICES="$AFFECTED"
+
+      - name: Integration tests on the images built above
+        run: make integration-test SKIP_BUILD=1
+
+      # The one-command startup a developer uses, on the same images: proves docker-compose.yml.
       - name: make up smoke test
-        run: make up
+        run: make up SKIP_BUILD=1
       - name: make down
         if: always()
         run: make down
 
-  publish:
-    # Main only, and only after every check passed (the implicit success() on all needs).
-    needs: [detect, format, service, integration]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.detect.outputs.services != '[]'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        service: ${{ fromJSON(needs.detect.outputs.services) }}
-    env:
-      SERVICES: ${{ matrix.service }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build image ${{ matrix.service }}:${{ env.TAG }}
-        run: make build
-      - name: Publish ${{ matrix.service }}:${{ env.TAG }} and :latest (simulated)
+      - name: Keep test reports of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports
+          path: |
+            services/*/build/reports/
+            integration-tests/build/reports/
+
+      - name: Scan affected images (report only)
+        run: make scan SERVICES="$AFFECTED"
+
+      - name: Publish affected images as :${{ env.TAG }} and :latest (simulated)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.AFFECTED != ''
         run: |
-          # The registry lives only for this job: the push is real, the destination is not.
-          docker run -d --name registry -p 127.0.0.1:5001:5000 \
-            registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
-          curl -sf --retry 30 --retry-delay 1 --retry-connrefused http://localhost:5001/v2/ > /dev/null
-          make publish
-          # Read the tags back from the registry: proof of the push, and the run summary.
-          tags=$(curl -sf "http://localhost:5001/v2/$SERVICES/tags/list")
-          grep -q "\"$TAG\"" <<<"$tags" && grep -q '"latest"' <<<"$tags"
-          printf '### Published `%s`\n```\n%s\n```\n' "$SERVICES" "$tags" >> "$GITHUB_STEP_SUMMARY"
+          make registry
+          make publish SERVICES="$AFFECTED" | tee published.txt
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Run $TAG (commit ${GITHUB_SHA::7})"
+            echo "- affected services: ${AFFECTED:-none (integration tests only)}"
+            if [[ -s published.txt ]]; then
+              echo "- published:"
+              sed 's/^/  - /' published.txt
+            else
+              echo "- published: nothing (only pushes to main with affected services publish)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [detect, format, service, integration, publish]
+    needs: [detect, format, services]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

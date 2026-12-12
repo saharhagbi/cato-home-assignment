@@ -1,10 +1,10 @@
 # Single entry point for local work and CI: both run the same targets.
-# `make help` lists them.
+# `make help` lists them. Docker logic lives in scripts/, so it is written once.
 
 # (Comments sit above variables: Make would keep the spaces before a trailing comment.)
 SHELL    := /bin/bash
 ALL_SERVICES := epoch-service now-time-service
-# CI narrows this to the affected services.
+# Services that test/scan/publish act on; CI passes only the affected ones.
 SERVICES ?= $(ALL_SERVICES)
 # Image tag; CI passes the GitHub run number.
 TAG      ?= local
@@ -18,12 +18,8 @@ COMPOSE  ?= docker compose
 NOW_PORT ?= 8080
 EPOCH_PORT ?= 8081
 REVISION ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
-
-# Podman (also when `docker` is a symlink to it) needs a few flags Docker does not.
-# (`--version` is no use: Podman called as `docker` prints "docker version".)
-IS_PODMAN = $(findstring Podman,$(shell $(DOCKER) version 2>/dev/null))
-# Docker treats a localhost registry as plain HTTP by default; Podman must be told.
-PUSH_FLAGS ?= $(if $(IS_PODMAN),--tls-verify=false)
+# SKIP_BUILD=1: use the images already built for $(TAG) instead of building them again (CI).
+SKIP_BUILD ?=
 
 GRADLE_BUILDS = $(addprefix services/,$(SERVICES))
 # Formatting always covers every build, whatever SERVICES is.
@@ -31,15 +27,15 @@ FMT_BUILDS = $(wildcard services/*) integration-tests
 # Run one Gradle task in every build, stopping at the first failure.
 gradle_each = set -e; for b in $(1); do echo "==> $$b: $(2)"; ./gradlew -q -p $$b $(2); done
 
-export TAG NOW_PORT EPOCH_PORT REVISION
+export TAG NOW_PORT EPOCH_PORT REVISION DOCKER
 
-.PHONY: help up down logs fmt fmt-check test build integration-test publish affected ci
+.PHONY: help up down logs fmt fmt-check test build integration-test scan registry publish affected ci
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
 
 up: ## Build and start both services, wait until GET /now answers
-	$(COMPOSE) up -d --build
+	$(COMPOSE) up -d $(if $(SKIP_BUILD),--no-build,--build)
 	@echo "waiting for http://localhost:$(NOW_PORT)/now ..."
 	@for i in $$(seq 1 60); do \
 	  if curl -sf -m 5 http://localhost:$(NOW_PORT)/now; then \
@@ -63,27 +59,23 @@ fmt-check: ## Fail if any Java code is not formatted
 test: ## Unit tests (+ coverage gate where configured)
 	@$(call gradle_each,$(GRADLE_BUILDS),check -x spotlessCheck)
 
-build: ## Build Docker images <service>:$(TAG)
-	@set -e; for s in $(SERVICES); do \
-	  echo "==> building $$s:$(TAG)"; \
-	  $(DOCKER) build -f Dockerfile --build-arg REVISION=$(REVISION) -t $$s:$(TAG) services/$$s; \
-	done
+build: ## Build the Docker images <service>:$(TAG) of all services
+	@scripts/build-images.sh $(TAG) $(ALL_SERVICES)
 
-integration-test: ## Build both images, then test the services together in containers
-	@# Needs both images whatever SERVICES is narrowed to.
-	@$(MAKE) --no-print-directory build SERVICES="$(ALL_SERVICES)"
+integration-test: ## Test both services' images together in containers (builds them first)
+	@$(if $(SKIP_BUILD),,$(MAKE) --no-print-directory build)
 	./gradlew -p integration-tests test
 
-publish: ## Push <service>:$(TAG) and :latest to $(REGISTRY)
-	@set -e; for s in $(SERVICES); do \
-	  for t in $(TAG) latest; do \
-	    $(DOCKER) tag $$s:$(TAG) $(REGISTRY)/$$s:$$t; \
-	    $(DOCKER) push $(PUSH_FLAGS) $(REGISTRY)/$$s:$$t; \
-	    echo "published $(REGISTRY)/$$s:$$t"; \
-	  done; \
-	done
+scan: ## Vulnerability scan of <service>:$(TAG), report only
+	@scripts/scan-images.sh $(TAG) $(SERVICES)
 
-affected: ## Services changed since $(BASE) (the CI matrix input)
+registry: ## Start the throwaway local registry that `make publish` pushes to
+	@scripts/start-registry.sh $(lastword $(subst :, ,$(REGISTRY)))
+
+publish: ## Push <service>:$(TAG) and :latest to $(REGISTRY) (run `make registry` first)
+	@scripts/publish-images.sh $(REGISTRY) $(TAG) $(SERVICES)
+
+affected: ## Services changed since $(BASE) (what CI tests and publishes)
 	@scripts/affected.sh $(BASE) HEAD
 
-ci: fmt-check test integration-test ## CI's checks for all services (CI runs only the affected ones)
+ci: fmt-check test integration-test scan ## CI's checks for all services (CI runs only the affected ones)

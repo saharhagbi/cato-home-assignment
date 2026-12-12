@@ -3,8 +3,8 @@
 #
 # Usage: scripts/affected.sh <base> [<head>]   (head defaults to HEAD)
 # Prints, in GitHub Actions output format (append to $GITHUB_OUTPUT):
-#   services=["epoch-service"]   JSON list of services to test, build and publish
-#   integration=true             whether the cross-service integration tests must run
+#   services=epoch-service   space-separated services to unit-test, scan and publish (may be empty)
+#   integration=true         whether the images must be built and tested together
 #
 # Rules, per changed file:
 #   services/<name>/...   -> that service
@@ -50,14 +50,14 @@ if $everything; then
 fi
 
 # Unique names of services that still exist (a deleted service has nothing to build).
-json=""
+affected=""
 for s in $(printf '%s\n' ${services[@]+"${services[@]}"} | sort -u); do
-    [[ -d services/$s ]] && json+="\"$s\","
+    [[ -d services/$s ]] && affected+="$s "
 done
-json="[${json%,}]"
+affected=${affected% }
 
 # Any service change can break the communication between them.
-[[ $json != "[]" ]] && integration=true
+[[ -n $affected ]] && integration=true
 
-echo "services=$json"
+echo "services=$affected"
 echo "integration=$integration"
