@@ -10,13 +10,13 @@ left out on purpose to keep this version small.
 requests are rejected with `429 Too Many Requests` and a `Retry-After` header.
 
 **Why.** epoch-service does cheap work, but every request still costs a thread, a parse and
-a log line. Without a limit, one misbehaving or malicious client, or a retry storm from
-now-time-service instances, can use up the service's capacity and slow it down for every
+a log line. Without a limit, one misbehaving or malicious client, or a traffic spike fanned out
+by many now-time-service instances, can use up the service's capacity and slow it down for every
 other caller. The limit also bounds log volume and cost during an incident.
 
-**How.** Usually at the edge, in the API gateway or ingress controller (for example the NGINX
-ingress `limit-rps` annotation or an Envoy rate-limit filter), so the limit holds across all
-replicas and rejected requests never reach the JVM. Inside the service, a token-bucket filter
+**How.** Usually at the edge, in the API gateway or ingress layer (for example an Envoy or
+Gateway API rate-limit policy), so the limit holds across all replicas and rejected requests
+never reach the JVM. Inside the service, a token-bucket filter
 (e.g. Bucket4j) can serve as a second line of defence.
 
 ## Dependabot
@@ -26,21 +26,24 @@ published vulnerability: Gradle libraries and plugins, Docker base images, and t
 Actions used by CI.
 
 **Why.** Security fixes only help once they are applied. The CI image scan already reports
-known CVEs; Dependabot turns them into ready-to-merge upgrade pull requests, and the existing
-pipeline (tests, integration tests, scan) proves each upgrade before it is merged. It also
-keeps the SHA-pinned actions and digest-pinned images current, which pinning otherwise
-freezes.
+known CVEs; Dependabot turns new versions into ready-to-merge upgrade pull requests, and the
+existing pipeline (tests, integration tests, scan) proves each upgrade before it is merged.
+It also keeps the SHA-pinned actions current, which pinning otherwise freezes.
 
 **How.** A `.github/dependabot.yml` with one entry per ecosystem and directory:
 `gradle` for `services/epoch-service`, `services/now-time-service` and `integration-tests`;
 `docker` for `/` (the Dockerfile); `github-actions` for `/`. Run weekly, and group minor and
-patch updates so the pull requests stay reviewable.
+patch updates so the pull requests stay reviewable. Dependabot proposes a base-image update
+only when the reference changes, so the Dockerfile's base images should be pinned by digest
+(`eclipse-temurin:21-jre@sha256:...`); the image references inside `scripts/` are outside its
+reach and need a manual update or a Renovate regex rule.
 
 ## Metrics endpoint
 
 **What.** An HTTP endpoint, usually `/actuator/prometheus`, that exposes counters and
 histograms in Prometheus format: request rate, error rate and latency per endpoint and status
-code, plus JVM memory, garbage collection, threads and the Tomcat connection pool.
+code, plus JVM memory, garbage collection, threads and the Tomcat thread pool (the last with
+`server.tomcat.mbeanregistry.enabled=true`).
 
 **Why.** Logs explain a single request; metrics show the trend. Alerting on
 "5xx rate above 1%" or "p99 latency above 200 ms", dashboards, capacity planning and

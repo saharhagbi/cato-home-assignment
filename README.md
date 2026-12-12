@@ -1,7 +1,7 @@
 # Epoch & now-time services: monorepo
 
 Two Spring Boot services, one repository, one command to run them, and a CI pipeline that
-tests, builds and publishes only what a change affects.
+tests, scans and publishes only what a change affects.
 
 ```
                  GET /now                         POST /epoch {"date": "..."}
@@ -101,10 +101,10 @@ by default):
 | 400 | date-time without an offset | field 'date' has no UTC offset; use 'Z' or an offset such as '+02:00' |
 | 400 | anything else that is not a date-time | field 'date' must be an ISO-8601 date-time with a UTC offset, e.g. 2026-06-15T10:00:00Z |
 | 404 | unknown path | no endpoint matches this path |
-| 405 | method other than POST (with an `Allow: POST` header) | Method 'GET' is not supported. |
+| 405 | method other than POST, e.g. GET (with an `Allow: POST` header) | Method 'GET' is not supported. |
 | 411 | chunked body without `Content-Length` | Content-Length header is required |
 | 413 | body above the size limit | request body exceeds 1024 bytes |
-| 415 | `Content-Type` is not JSON | Content-Type 'text/plain' is not supported. |
+| 415 | `Content-Type` is not JSON, e.g. text/plain | Content-Type 'text/plain' is not supported. |
 | 500 | unexpected error (stack trace in the log only) | internal server error |
 
 Health probes on the application port: `GET /livez` (process alive) and `GET /readyz`
@@ -130,7 +130,7 @@ The service logs its effective path and limit at startup.
 
 One JSON line per event on stdout (Elastic Common Schema), ready for any log pipeline:
 
-- one access line per request: method, path, status, duration (health probes are not logged)
+- one access line per request: method, path, status, duration (the `/livez` and `/readyz` probes are not logged)
 - every line of a request carries the same `requestId`. It is taken from the caller's
   `X-Request-ID` header when that is a short safe token, otherwise generated, and is echoed
   back in the `X-Request-ID` response header, so a client can quote it in a bug report
@@ -153,7 +153,7 @@ make fmt-check           # formatting (Spotless, google-java-format AOSP); `make
 ```
 
 **Unit tests.** epoch-service has 36 tests: the date conversion with each valid and invalid
-form, and every row of the status table above against the real embedded server, plus the
+form, and every status code of the table above against the real embedded server, plus the
 request ID, logging, health probes and the configurable path and size limit. Line
 coverage is 91%. now-time-service keeps its original test.
 
@@ -168,7 +168,7 @@ Testcontainers starts the real images of both services on a private network, wir
 4. With epoch-service paused, now-time-service answers 500 and stays up; once it is unpaused,
    `/now` works again.
 
-The tests only use locally built images and never pull one from a registry.
+The tests only use the locally built service images and never pull them from a registry.
 
 ## CI pipeline
 
@@ -187,11 +187,11 @@ format ──┴─► services (one job)                                  ─�
               7. run summary
 ```
 
-| Job | Does |
+| Job (name shown on GitHub) | Does |
 |---|---|
-| `detect` | `scripts/affected.sh` lists the services the change touches |
-| `format` | formatting check of all code, plus validation that the Gradle wrapper jar is genuine |
-| `services` | everything above, skipped when no service and no integration test changed |
+| `detect` (Detect affected services) | `scripts/affected.sh` lists the services the change touches |
+| `format` (Format check) | formatting check of all code, plus validation that the Gradle wrapper jar is genuine |
+| `services` (Build, test, scan and publish) | everything above, skipped when no service and no integration test changed |
 | `ci-ok` | the one check to require for merging: green when every job that had to run passed |
 
 **Affected services.** Per changed file:
@@ -200,7 +200,7 @@ format ──┴─► services (one job)                                  ─�
 |---|---|
 | `services/<name>/...` | that service |
 | `integration-tests/...` | no service; the integration tests still run |
-| `docs/...`, `*.md` | nothing (the services job is skipped) |
+| `docs/...`, other `*.md` files | nothing (the services job is skipped) |
 | anything else: `Dockerfile`, `Makefile`, compose, wrapper, `scripts/`, the workflow | every service |
 | no usable base commit (first push, force-push) | every service |
 
@@ -215,13 +215,14 @@ them.
 ```bash
 make ci                          # format check, unit tests, build, integration tests, scan
 make affected                    # what CI would test and publish for your commits vs origin/main
-make registry && make publish    # the simulated publishing, against a local registry
+make build && make registry && make publish   # the simulated publishing, to a local registry
 ```
 
 ## Assumptions and design decisions
 
-**Assumption: now-time-service is given code.** Its behaviour is not changed: it still sends
-the current time with nanoseconds, still answers a bare 500 when epoch-service fails, and
+**Assumption: now-time-service is given code.** Its behaviour is not changed (apart from one
+edge case caused by the upgrade, see below): it still sends the current time with a
+fractional-second part, still answers a bare 500 when epoch-service fails, and
 keeps its own README, mock server and script. It was copied unchanged first (commit
 `66655f9`), so every later change to it shows as a separate diff.
 
@@ -230,14 +231,16 @@ open-source support on 30 June 2026. The upgrade changed only what it requires: 
 version, the renamed web starter (`spring-boot-starter-web` → `spring-boot-starter-webmvc`),
 the JUnit launcher Gradle 9 needs, the Gradle 9 compatible toolchain plugin, and one line of
 code. Spring 7 removed `setOutputStreaming(false)`, and `RestClient.bufferContent(...)`
-replaces it, so the request still carries a `Content-Length`. One side effect:
+replaces it, so the request still carries a `Content-Length`. Separately, commit `5bee45c`
+applies the repository's formatter to it (formatting only), so both services pass the same
+check. One side effect of the upgrade:
 Jackson 3 rejects a `null` for a primitive, so a malformed epoch-service reply such as
 `{"epoch": null}` now gives a 500 instead of `now is 0`. A correct reply is unaffected.
 
 **epoch-service in Java and Spring Boot.** Same stack as now-time-service, so one Dockerfile,
 one toolchain and one set of conventions serve both. Framework features do the work where
-they can: problem details, health probes, JSON logging and graceful shutdown are
-configuration, not code.
+they can: health probes, JSON logging and graceful shutdown are configuration, and the
+problem-details errors reuse Spring's handler with only the messages overridden.
 
 **Strict input.** A date-time without an offset is rejected rather than assumed to be UTC,
 because a wrong epoch is worse than a clear 400. The body limit, 1 KB where a valid request
@@ -245,8 +248,8 @@ is about 40 bytes, is checked before the body is read. A chunked body cannot be 
 front, so it gets a 411. A 5-second connection timeout keeps slow senders from holding
 threads.
 
-**One Dockerfile, hardened containers.** Multi-stage build; the runtime image has only a
-JRE and the jar, and runs as a non-root user. The JVM sizes its heap to the container's
+**One Dockerfile, hardened containers.** Multi-stage build; the runtime image is a JRE base
+image plus the jar (no JDK, Gradle or sources) and runs as a non-root user. The JVM sizes its heap to the container's
 memory and exits on out-of-memory so the restart policy replaces it. Compose adds a read-only
 filesystem, no Linux capabilities, no privilege escalation, a restart policy and
 localhost-only ports.
@@ -268,12 +271,12 @@ between runs, so where does the unchanged partner's image come from? There were 
 We chose the second. No image is built twice, and every step tests exactly the artifact that
 gets published; the price is that the services run one after the other instead of in
 parallel. **In a production system the partner would not be built at all:** the job would
-pull its last released image (`<registry>/now-time-service:latest`) from the real registry
+pull its last released image (e.g. `<registry>/now-time-service:latest`) from the real registry
 and test the changed service against it.
 
 **Vulnerability scan is report-only.** A newly disclosed CVE in a base image should be seen
-but must not block unrelated changes. Today it reports four HIGH findings, all in the base
-image's glibc, whose fix arrives with the next base-image release.
+but must not block unrelated changes. As of 2026-12-13 it reports four HIGH findings, all
+in the base image's glibc, whose fix arrives with the next base-image release.
 
 **Supply chain.** GitHub Actions are pinned to commit SHAs, the scanner and registry images
 to digests; the workflow token is read-only; the Gradle wrapper jar is verified on every run.
@@ -294,7 +297,8 @@ What a production deployment would add is in
 ## Troubleshooting
 
 - **Port already in use.** Choose other host ports: `NOW_PORT=9080 EPOCH_PORT=9081 make up`.
-- **Podman.** `make` detects Podman by itself, including when `docker` is a symlink to it.
+- **Podman.** It works as a drop-in `docker` (directly or through a `docker` symlink);
+  `make publish` detects it and pushes to the local registry without TLS.
   - If `docker compose` is not available, use `COMPOSE=podman-compose make up`.
   - Testcontainers needs a Docker-compatible socket. On macOS, `podman machine` provides one
     at `/var/run/docker.sock`. With rootless Podman on Linux, run
