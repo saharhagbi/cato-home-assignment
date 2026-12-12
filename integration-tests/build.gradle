@@ -1,0 +1,44 @@
+// Black-box tests of the two service images running together (see `make integration-test`).
+// The images must already exist locally: <service>:$TAG, TAG defaulting to "local".
+plugins {
+    id 'java'
+    id 'com.diffplug.spotless' version '8.12.0'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    testImplementation platform('org.junit:junit-bom:6.0.3')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testImplementation 'org.testcontainers:testcontainers:2.0.5'
+    testImplementation 'org.assertj:assertj-core:3.27.7'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    // Testcontainers logs through SLF4J; without a binding its useful startup messages are lost.
+    testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.20'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    systemProperty 'image.tag', System.getenv('TAG') ?: 'local'
+    // Always run against the current images, never a cached "up-to-date" result.
+    outputs.upToDateWhen { false }
+    testLogging {
+        events = ['passed', 'skipped', 'failed']
+        exceptionFormat = 'full'
+    }
+}
+
+spotless {
+    java {
+        googleJavaFormat().aosp()
+        removeUnusedImports()
+    }
+}
