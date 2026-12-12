@@ -37,7 +37,7 @@ and expects:
 
 ## Requirements
 
-- **Java 21** (Spring Boot 3.5.x runs on Java 17–24; this project targets 21).
+- **Java 21** (Spring Boot 4.1.x runs on Java 17–26; this project targets 21).
   If you don't have JDK 21 installed, Gradle will download it automatically via the
   toolchain resolver — you just need an internet connection.
 - **Gradle 8.14+ or 9.x** (or use the wrapper — see below).
@@ -125,7 +125,7 @@ gradle test
 ## Project layout
 
 ```
-build.gradle                      Spring Boot 3.5.6, Java 21 toolchain, BOM-based deps
+build.gradle                      Spring Boot 4.1.3, Java 21 toolchain, BOM-based deps
 settings.gradle                   Project name + JDK toolchain auto-provisioning
 src/main/java/com/example/nowtime
   NowTimeServiceApplication.java  Spring Boot entry point

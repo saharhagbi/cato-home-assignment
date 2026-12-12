@@ -19,13 +19,14 @@ public class EpochClientConfig {
         var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(5000);
         factory.setReadTimeout(5000);
-        // Buffer the body so a Content-Length header is sent instead of chunked
-        // streaming; many servers (and our mock) expect Content-Length.
-        factory.setOutputStreaming(false);
 
         return RestClient.builder()
                 .baseUrl(baseUrl)
                 .requestFactory(factory)
+                // Buffer the body so a Content-Length header is sent instead of chunked
+                // streaming; many servers (and our mock) expect Content-Length.
+                // (Spring 7 removed factory.setOutputStreaming(false); this is its replacement.)
+                .bufferContent((uri, method) -> true)
                 .build();
     }
 }
