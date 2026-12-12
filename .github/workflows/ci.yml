@@ -71,7 +71,6 @@ jobs:
       - run: make fmt-check
 
   service:
-    name: ${{ matrix.service }}
     needs: detect
     if: needs.detect.outputs.services != '[]'
     runs-on: ubuntu-24.04
@@ -135,7 +134,6 @@ jobs:
         run: make down
 
   publish:
-    name: publish ${{ matrix.service }}
     # Main only, and only after every check passed (the implicit success() on all needs).
     needs: [detect, format, service, integration]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.detect.outputs.services != '[]'
