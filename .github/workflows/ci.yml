@@ -1,0 +1,159 @@
+# CI for the monorepo. Every step calls a Makefile target, which a developer can run locally too.
+#
+#   pull request  -> format check; if any service changed: build both images once, unit-test the
+#                    affected services, integration-test the images, scan the affected images
+#   push to main  -> the same, then publish each affected image as :<run number> and :latest to
+#                    a throwaway registry (simulated publishing)
+#
+# Design decision: one `services` job, every image built exactly once per run.
+#   The question: the integration test needs BOTH services' images, even when only one service
+#   changed. Where does the unchanged partner's image come from, if the registry is a throwaway
+#   that keeps nothing between runs?
+#   Options were (1) one job per service, each also building its partner (images built twice
+#   when both change), or (2) one job that builds every image once and runs all steps on them.
+#   We chose (2): no image is ever built twice; services run sequentially instead of in parallel.
+#   In a production system the partner would not be built at all: the job would pull its last
+#   released image (e.g. <registry>/now-time-service:latest) from the real registry and test the
+#   changed service against it.
+#
+# Require only the `ci-ok` check in branch protection: it is green exactly when every job
+# that had to run passed, including when a docs-only change skips the services job.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Least privilege: jobs only read the repository.
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older, now pointless run. Every push to main gets
+# its own group (by SHA), so no merged commit is ever cancelled or skipped.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
+# Explicit bash adds pipefail (the implicit default is plain `bash -e`).
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Image tag for this run; read by the Makefile (TAG).
+  TAG: ${{ github.run_number }}
+
+jobs:
+  detect:
+    name: Detect affected services
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      services: ${{ steps.affected.outputs.services }}
+      integration: ${{ steps.affected.outputs.integration }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # full history, so the base commit is available to diff against
+      - id: affected
+        # Pull request: diff against the target branch. Push: diff against the previous tip
+        # (all zeros for a new branch, which the script treats as "everything").
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: scripts/affected.sh "$BASE" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+
+  format:
+    name: Format check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Fails if gradle-wrapper.jar is not an official Gradle release (supply-chain check).
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - run: make fmt-check
+
+  services:
+    name: Build, test, scan and publish
+    # After the format check, so nothing is published from unformatted code.
+    needs: [detect, format]
+    # True whenever a service or the integration tests changed.
+    if: needs.detect.outputs.integration == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      AFFECTED: ${{ needs.detect.outputs.services }} # may be empty: integration tests only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Build every image once (the integration test needs both)
+        run: make build
+
+      - name: Unit tests and coverage gate (affected services)
+        run: make test SERVICES="$AFFECTED"
+
+      - name: Integration tests on the images built above
+        run: make integration-test SKIP_BUILD=1
+
+      # The one-command startup a developer uses, on the same images: proves docker-compose.yml.
+      - name: make up smoke test
+        run: make up SKIP_BUILD=1
+      - name: make down
+        if: always()
+        run: make down
+
+      - name: Keep test reports of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports
+          path: |
+            services/*/build/reports/
+            integration-tests/build/reports/
+
+      - name: Scan affected images (report only)
+        run: make scan SERVICES="$AFFECTED"
+
+      - name: Publish affected images as :${{ env.TAG }} and :latest (simulated)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.AFFECTED != ''
+        run: |
+          make registry
+          make publish SERVICES="$AFFECTED" | tee published.txt
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Run $TAG (commit ${GITHUB_SHA::7})"
+            echo "- affected services: ${AFFECTED:-none (integration tests only)}"
+            if [[ -s published.txt ]]; then
+              echo "- published:"
+              sed 's/^/  - /' published.txt
+            else
+              echo "- published: nothing (only pushes to main with affected services publish)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [detect, format, services]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: All required jobs passed or were skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          [[ " $RESULTS " != *" failure "* && " $RESULTS " != *" cancelled "* ]]
