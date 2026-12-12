@@ -1,0 +1,40 @@
+# Epoch service configuration.
+# Every key can be overridden by an environment variable using Spring's relaxed binding,
+# e.g. SERVER_PORT=9090, EPOCH_ENDPOINT_PATH=/v2/epoch, EPOCH_MAX_REQUEST_BYTES=2048.
+
+spring:
+  application:
+    name: epoch-service
+
+server:
+  # 8081 is where now-time-service looks for this service by default.
+  port: 8081
+  # On SIGTERM: stop accepting requests, finish in-flight ones, then exit.
+  # (Spring Boot's default; stated so the behaviour is visible.)
+  shutdown: graceful
+  tomcat:
+    # A client that stalls while sending its body holds a worker thread until this expires;
+    # the 60s default would let a few hundred slow clients exhaust the pool.
+    connection-timeout: 5s
+
+epoch:
+  # Path of the conversion endpoint (POST). now-time-service calls /epoch, so changing
+  # this breaks it unless its EPOCH_BASEURL points at a proxy that rewrites the path.
+  endpoint-path: /epoch
+  # A valid request is ~40 bytes; anything above this is rejected with 413.
+  max-request-bytes: 1024
+
+management:
+  endpoint:
+    health:
+      probes:
+        # Liveness/readiness groups are on by default only inside Kubernetes; enable them
+        # everywhere and also serve them at /livez and /readyz on the application port.
+        enabled: true
+        add-additional-paths: true
+
+logging:
+  structured:
+    format:
+      # JSON log lines (Elastic Common Schema) on stdout, ready for any log pipeline.
+      console: ecs
