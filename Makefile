@@ -8,6 +8,8 @@ ALL_SERVICES := epoch-service now-time-service
 SERVICES ?= $(ALL_SERVICES)
 # Image tag; CI passes the GitHub run number.
 TAG      ?= local
+# What `make affected` compares HEAD against.
+BASE     ?= origin/main
 # Simulated registry for `make publish` (5001: macOS AirPlay Receiver holds 5000).
 REGISTRY ?= localhost:5001
 DOCKER   ?= docker
@@ -31,7 +33,7 @@ gradle_each = set -e; for b in $(1); do echo "==> $$b: $(2)"; ./gradlew -q -p $$
 
 export TAG NOW_PORT EPOCH_PORT REVISION
 
-.PHONY: help up down logs fmt fmt-check test build integration-test publish
+.PHONY: help up down logs fmt fmt-check test build integration-test publish affected ci
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -80,3 +82,8 @@ publish: ## Push <service>:$(TAG) and :latest to $(REGISTRY)
 	    echo "published $(REGISTRY)/$$s:$$t"; \
 	  done; \
 	done
+
+affected: ## Services changed since $(BASE) (the CI matrix input)
+	@scripts/affected.sh $(BASE) HEAD
+
+ci: fmt-check test integration-test ## Run the CI checks locally (integration-test builds the images)

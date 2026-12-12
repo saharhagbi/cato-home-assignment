@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Which services does a change touch?
+#
+# Usage: scripts/affected.sh <base> [<head>]   (head defaults to HEAD)
+# Prints, in GitHub Actions output format (append to $GITHUB_OUTPUT):
+#   services=["epoch-service"]   JSON list of services to test, build and publish
+#   integration=true             whether the cross-service integration tests must run
+#
+# Rules, per changed file:
+#   services/<name>/...   -> that service
+#   integration-tests/... -> integration tests only
+#   docs/..., *.md        -> nothing
+#   anything else         -> every service (shared build files: Dockerfile, Makefile,
+#                            compose, Gradle wrapper, scripts/, the workflow itself)
+# No usable base (first push, force-push, unknown ref) -> every service, to be safe.
+set -euo pipefail
+
+base=${1:-}
+head=${2:-HEAD}
+cd "$(git rev-parse --show-toplevel)"
+
+everything=false
+integration=false
+services=()
+
+# An all-zero SHA is what GitHub sends as "before" for the first push of a branch.
+if [[ -z $base || $base =~ ^0+$ ]] || ! merge_base=$(git merge-base "$base" "$head" 2>/dev/null); then
+    echo "no usable base '$base': treating every service as affected" >&2
+    everything=true
+else
+    changed=$(git diff --name-only "$merge_base" "$head")
+    echo "changed files since ${merge_base:0:7}:" >&2
+    echo "${changed:-(none)}" | sed 's/^/  /' >&2
+    while IFS= read -r file; do
+        case $file in
+            "") ;;
+            services/*) services+=("$(cut -d/ -f2 <<<"$file")") ;;
+            integration-tests/*) integration=true ;;
+            docs/* | *.md) ;;
+            *) everything=true ;;
+        esac
+    done <<<"$changed"
+fi
+
+if $everything; then
+    services=(services/*/)
+    services=("${services[@]#services/}")
+    services=("${services[@]%/}")
+fi
+
+# Unique names of services that still exist (a deleted service has nothing to build).
+json=""
+for s in $(printf '%s\n' ${services[@]+"${services[@]}"} | sort -u); do
+    [[ -d services/$s ]] && json+="\"$s\","
+done
+json="[${json%,}]"
+
+# Any service change can break the communication between them.
+[[ $json != "[]" ]] && integration=true
+
+echo "services=$json"
+echo "integration=$integration"

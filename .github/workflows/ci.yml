@@ -1,0 +1,154 @@
+# CI for the monorepo. Every job calls the same Makefile targets a developer runs locally.
+#
+#   pull request  -> format check, then for each affected service: tests, image build, image scan;
+#                    integration tests when any service (or the tests themselves) changed
+#   push to main  -> the same, plus publishing each affected image as :<run number> and :latest
+#                    to a throwaway registry (simulated publishing)
+#
+# Require only the `ci-ok` check in branch protection: it is green exactly when every job
+# that had to run passed, including when a docs-only change skips the service jobs.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Least privilege: jobs only read the repository.
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older, now pointless run. Runs on main are never
+# cancelled, so every merged commit is published.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Image tag for this run; also used by the Makefile (TAG).
+  TAG: ${{ github.run_number }}
+
+jobs:
+  detect:
+    name: Detect affected services
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      services: ${{ steps.affected.outputs.services }}
+      integration: ${{ steps.affected.outputs.integration }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # full history, so the base commit is available to diff against
+      - id: affected
+        # Pull request: diff against the target branch. Push: diff against the previous tip
+        # (all zeros for a new branch, which the script treats as "everything").
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: scripts/affected.sh "$BASE" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+
+  format:
+    name: Format check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Fails if gradle-wrapper.jar is not an official Gradle release (supply-chain check).
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - run: make fmt-check
+
+  service:
+    name: ${{ matrix.service }}
+    needs: detect
+    if: needs.detect.outputs.services != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false # one service failing must not hide the other's result
+      matrix:
+        service: ${{ fromJSON(needs.detect.outputs.services) }}
+    env:
+      SERVICES: ${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Unit tests and coverage gate
+        run: make test
+      - name: Keep test reports of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports-${{ matrix.service }}
+          path: services/${{ matrix.service }}/build/reports/
+
+      - name: Build image ${{ matrix.service }}:${{ env.TAG }}
+        run: make build
+
+      # Report only: a newly disclosed CVE in a base image should be visible, but must not
+      # block unrelated changes. The scanner runs as a pinned container, not a third-party action.
+      - name: Scan image for vulnerabilities (report only)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 \
+            image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 \
+            "$SERVICES:$TAG"
+
+      - name: Publish ${{ matrix.service }}:${{ env.TAG }} and :latest (simulated)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          # The "registry" lives only for this job: publishing is real, the destination is not.
+          docker run -d --name registry -p 5001:5000 registry:2
+          until curl -sf http://localhost:5001/v2/ > /dev/null; do sleep 1; done
+          make publish
+          {
+            echo "### Published \`$SERVICES\`"
+            echo '```'
+            curl -s "http://localhost:5001/v2/$SERVICES/tags/list"
+            echo
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  integration:
+    name: Integration tests
+    needs: detect
+    if: needs.detect.outputs.integration == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: Containers of both services talking to each other (Testcontainers)
+        run: make integration-test
+      # The same one-command startup a developer uses: proves docker-compose.yml works.
+      - name: make up smoke test
+        run: make up
+      - name: make down
+        if: always()
+        run: make down
+
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [detect, format, service, integration]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: All required jobs passed or were skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          [[ " $RESULTS " != *" failure "* && " $RESULTS " != *" cancelled "* ]]
