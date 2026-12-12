@@ -2,8 +2,11 @@
 #
 #   pull request  -> format check, then for each affected service: tests, image build, image scan;
 #                    integration tests when any service (or the tests themselves) changed
-#   push to main  -> the same, plus publishing each affected image as :<run number> and :latest
-#                    to a throwaway registry (simulated publishing)
+#   push to main  -> the same; then, only once every check passed, each affected image is
+#                    published as :<run number> and :latest to a throwaway registry (simulated)
+#
+# Jobs run on separate machines and share nothing, so each builds the images it needs (cheap
+# thanks to Docker's layer cache within a job; sharing images via artifacts would cost more).
 #
 # Require only the `ci-ok` check in branch protection: it is green exactly when every job
 # that had to run passed, including when a docs-only change skips the service jobs.
@@ -18,11 +21,16 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its older, now pointless run. Runs on main are never
-# cancelled, so every merged commit is published.
+# A new push to a pull request cancels its older, now pointless run. Every push to main gets
+# its own group (by SHA), so no merged commit is ever cancelled or skipped.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
+# Explicit bash adds pipefail (the implicit default is plain `bash -e`).
+defaults:
+  run:
+    shell: bash
 
 env:
   # Image tag for this run; also used by the Makefile (TAG).
@@ -95,27 +103,14 @@ jobs:
         run: make build
 
       # Report only: a newly disclosed CVE in a base image should be visible, but must not
-      # block unrelated changes. The scanner runs as a pinned container, not a third-party action.
+      # block unrelated changes. Scanner errors still fail the step. The scanner runs as a
+      # digest-pinned container rather than a third-party action.
       - name: Scan image for vulnerabilities (report only)
         run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0 \
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
             image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 \
             "$SERVICES:$TAG"
-
-      - name: Publish ${{ matrix.service }}:${{ env.TAG }} and :latest (simulated)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: |
-          # The "registry" lives only for this job: publishing is real, the destination is not.
-          docker run -d --name registry -p 5001:5000 registry:2
-          until curl -sf http://localhost:5001/v2/ > /dev/null; do sleep 1; done
-          make publish
-          {
-            echo "### Published \`$SERVICES\`"
-            echo '```'
-            curl -s "http://localhost:5001/v2/$SERVICES/tags/list"
-            echo
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
 
   integration:
     name: Integration tests
@@ -139,10 +134,39 @@ jobs:
         if: always()
         run: make down
 
+  publish:
+    name: publish ${{ matrix.service }}
+    # Main only, and only after every check passed (the implicit success() on all needs).
+    needs: [detect, format, service, integration]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.detect.outputs.services != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.detect.outputs.services) }}
+    env:
+      SERVICES: ${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build image ${{ matrix.service }}:${{ env.TAG }}
+        run: make build
+      - name: Publish ${{ matrix.service }}:${{ env.TAG }} and :latest (simulated)
+        run: |
+          # The registry lives only for this job: the push is real, the destination is not.
+          docker run -d --name registry -p 127.0.0.1:5001:5000 \
+            registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+          curl -sf --retry 30 --retry-delay 1 --retry-connrefused http://localhost:5001/v2/ > /dev/null
+          make publish
+          # Read the tags back from the registry: proof of the push, and the run summary.
+          tags=$(curl -sf "http://localhost:5001/v2/$SERVICES/tags/list")
+          grep -q "\"$TAG\"" <<<"$tags" && grep -q '"latest"' <<<"$tags"
+          printf '### Published `%s`\n```\n%s\n```\n' "$SERVICES" "$tags" >> "$GITHUB_STEP_SUMMARY"
+
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [detect, format, service, integration]
+    needs: [detect, format, service, integration, publish]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

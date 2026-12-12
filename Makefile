@@ -86,4 +86,4 @@ publish: ## Push <service>:$(TAG) and :latest to $(REGISTRY)
 affected: ## Services changed since $(BASE) (the CI matrix input)
 	@scripts/affected.sh $(BASE) HEAD
 
-ci: fmt-check test integration-test ## Run the CI checks locally (integration-test builds the images)
+ci: fmt-check test integration-test ## CI's checks for all services (CI runs only the affected ones)

@@ -28,7 +28,8 @@ if [[ -z $base || $base =~ ^0+$ ]] || ! merge_base=$(git merge-base "$base" "$he
     echo "no usable base '$base': treating every service as affected" >&2
     everything=true
 else
-    changed=$(git diff --name-only "$merge_base" "$head")
+    # --no-renames: a moved file counts at both its old and new path.
+    changed=$(git diff --name-only --no-renames "$merge_base" "$head")
     echo "changed files since ${merge_base:0:7}:" >&2
     echo "${changed:-(none)}" | sed 's/^/  /' >&2
     while IFS= read -r file; do
