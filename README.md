@@ -44,7 +44,7 @@ Independence is what lets CI test and publish one service without touching the o
 
 | To | You need |
 |---|---|
-| Run both services (`make up`) | Docker with Compose v2 (or Podman, see [Troubleshooting](#troubleshooting)), `make`, `curl` |
+| Run both services (`make up`) | Docker 23+ with Compose v2 (or Podman, see [Troubleshooting](#troubleshooting)), `make`, `curl`. Docker 23+ builds with BuildKit, which the Dockerfile needs |
 | Run unit tests (`make test`) | Any JDK 17 or newer. Gradle and, if missing, JDK 21 are downloaded automatically |
 | Run integration tests (`make integration-test`) | Both of the above |
 
@@ -152,10 +152,10 @@ make integration-test    # build both images, then test them running together
 make fmt-check           # formatting (Spotless, google-java-format AOSP); `make fmt` fixes it
 ```
 
-**Unit tests.** epoch-service has 36 tests: the date conversion with each valid and invalid
-form, and every status code of the table above against the real embedded server, plus the
-request ID, logging, health probes and the configurable path and size limit. Line
-coverage is 91%. now-time-service keeps its original test.
+**Unit tests.** epoch-service tests the date conversion with each valid and invalid form, and
+every status code of the table above against the real embedded server, plus the request ID,
+logging, health probes and the configurable path and size limit. The build fails below 80%
+line coverage. now-time-service keeps its original test.
 
 **Integration tests** ([`ServicesIntegrationTest`](integration-tests/src/test/java/com/example/integration/ServicesIntegrationTest.java)).
 Testcontainers starts the real images of both services on a private network, wired as in
@@ -177,7 +177,7 @@ push to `main`:
 
 ```
 detect ──┐
-format ──┴─► services (one job)                                  ──► ci-ok
+format ──┴─► services (one job)
               1. build epoch-service and now-time-service images, once
               2. unit tests + coverage gate          (affected services)
               3. integration tests                   (on the images from step 1)
@@ -192,7 +192,6 @@ format ──┴─► services (one job)                                  ─�
 | `detect` (Detect affected services) | `scripts/affected.sh` lists the services the change touches |
 | `format` (Format check) | formatting check of all code, plus validation that the Gradle wrapper jar is genuine |
 | `services` (Build, test, scan and publish) | everything above, skipped when no service and no integration test changed |
-| `ci-ok` | the one check to require for merging: green when every job that had to run passed |
 
 **Affected services.** Per changed file:
 
@@ -304,9 +303,13 @@ What a production deployment would add is in
   `make publish` detects it and pushes to the local registry without TLS.
   - If `docker compose` is not available, use `COMPOSE=podman-compose make up`.
   - Testcontainers needs a Docker-compatible socket. On macOS, `podman machine` provides one
-    at `/var/run/docker.sock`. With rootless Podman on Linux, run
-    `systemctl --user start podman.socket` and
+    at `/var/run/docker.sock` when its helper is installed (Podman Desktop does this). If that
+    file is missing, run
+    `export DOCKER_HOST=unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}')`.
+  - With rootless Podman on Linux, run `systemctl --user start podman.socket` and
     `export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock`.
+  - If the integration tests fail to start Ryuk (Testcontainers' cleanup container), run
+    `export TESTCONTAINERS_RYUK_DISABLED=true`.
 - **First build is slow.** Gradle and Docker download dependencies once; later builds use
   the cache.
 - **CI fails with `429 Too Many Requests`.** Maven Central rate-limits GitHub runners now and

@@ -5,19 +5,7 @@
 #   push to main  -> the same, then publish each affected image as :<run number> and :latest to
 #                    a throwaway registry (simulated publishing)
 #
-# Design decision: one `services` job, every image built exactly once per run.
-#   The question: the integration test needs BOTH services' images, even when only one service
-#   changed. Where does the unchanged partner's image come from, if the registry is a throwaway
-#   that keeps nothing between runs?
-#   Options were (1) one job per service, each also building its partner (images built twice
-#   when both change), or (2) one job that builds every image once and runs all steps on them.
-#   We chose (2): no image is ever built twice; services run sequentially instead of in parallel.
-#   In a production system the partner would not be built at all: the job would pull its last
-#   released image (e.g. <registry>/now-time-service:latest) from the real registry and test the
-#   changed service against it.
-#
-# Require only the `ci-ok` check in branch protection: it is green exactly when every job
-# that had to run passed, including when a docs-only change skips the services job.
+# One `services` job builds every image once; why: README, "Assumptions and design decisions".
 name: CI
 
 on:
@@ -106,11 +94,9 @@ jobs:
         run: make integration-test SKIP_BUILD=1
 
       # The one-command startup a developer uses, on the same images: proves docker-compose.yml.
+      # No `make down` after it: the runner machine is thrown away when the job ends.
       - name: make up smoke test
         run: make up SKIP_BUILD=1
-      - name: make down
-        if: always()
-        run: make down
 
       - name: Keep test reports of a failed run
         if: failure()
@@ -144,16 +130,3 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  ci-ok:
-    name: ci-ok
-    if: always()
-    needs: [detect, format, services]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps:
-      - name: All required jobs passed or were skipped
-        env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "job results: $RESULTS"
-          [[ " $RESULTS " != *" failure "* && " $RESULTS " != *" cancelled "* ]]

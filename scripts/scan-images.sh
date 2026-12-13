@@ -12,9 +12,16 @@ tag=$1
 shift
 docker=${DOCKER:-docker}
 
+# Trivy scans a saved copy of the image, not the Docker socket: the socket's path differs
+# between Docker, rootless Docker and Podman, and giving a container the socket gives it root.
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+
 for service in "$@"; do
     echo "==> scanning $service:$tag"
-    # label=disable: lets the scanner reach the socket under SELinux (Podman's VM); no-op elsewhere.
-    $docker run --rm --security-opt label=disable -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY" \
-        image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 "$service:$tag"
+    $docker save -o "$dir/image.tar" "$service:$tag"
+    # label=disable: lets the scanner read the mounted file under SELinux; no-op elsewhere.
+    $docker run --rm --security-opt label=disable -v "$dir:/in:ro" "$TRIVY" \
+        image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 --input /in/image.tar
+    rm "$dir/image.tar"
 done

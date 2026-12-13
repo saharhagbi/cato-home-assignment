@@ -49,8 +49,8 @@ class RequestLoggingFilter extends OncePerRequestFilter {
             chain.doFilter(request, response);
             status = response.getStatus();
         } catch (Throwable t) {
-            // Escaped Spring MVC (e.g. failed while writing the response): the container will
-            // answer 500, so log it here while the request ID is still in the MDC.
+            // Rare: only if Spring MVC's own error handling failed. The container will answer
+            // 500, so log it here while the request ID is still in the MDC.
             log.error("unhandled error outside the MVC layer", t);
             throw t;
         } finally {
