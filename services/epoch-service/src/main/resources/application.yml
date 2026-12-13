@@ -38,3 +38,6 @@ logging:
     format:
       # JSON log lines (Elastic Common Schema) on stdout, ready for any log pipeline.
       console: ecs
+  level:
+    # Spring logs every 405 here, and our handler logs it too. Keep only ours.
+    org.springframework.web.servlet.PageNotFound: error

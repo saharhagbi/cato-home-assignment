@@ -30,6 +30,7 @@ class EpochApiTest {
 
     private static final HttpClient HTTP = HttpClient.newHttpClient();
     private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final String VALID = "{\"date\": \"2026-06-15T10:00:00Z\"}";
 
     @Value("${local.server.port}")
     int port;
@@ -38,7 +39,7 @@ class EpochApiTest {
 
     @Test
     void convertsTheAssignmentExample() throws Exception {
-        var response = postJson("/epoch", "{\"date\": \"2026-06-15T10:00:00Z\"}");
+        var response = postJson("/epoch", VALID);
 
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.headers().firstValue("Content-Type")).hasValue("application/json");
@@ -95,15 +96,18 @@ class EpochApiTest {
 
     @Test
     void unknownPathIsNotFound() throws Exception {
-        assertProblem(postJson("/nope", "{}"), 404, "no endpoint matches this path");
+        assertProblem(postJson("/nope", "{}"), 404, ApiExceptionHandler.NOT_FOUND);
     }
 
     @Test
-    void wrongMethodIsNotAllowedAndListsTheAllowedOne() throws Exception {
+    void wrongMethodIsNotAllowedAndListsTheAllowedOneAndIsLoggedOnce(CapturedOutput output)
+            throws Exception {
         var response = send(request("/epoch").GET());
 
         assertProblem(response, 405, "Method 'GET' is not supported.");
         assertThat(response.headers().firstValue("Allow")).hasValue("POST");
+        // Spring's PageNotFound logger would repeat our own "request rejected" WARN line.
+        assertThat(output.getOut()).contains("request rejected").doesNotContain("PageNotFound");
     }
 
     @Test
@@ -141,7 +145,7 @@ class EpochApiTest {
             throws Exception {
         var response = send(request("/test/boom").GET());
 
-        assertProblem(response, 500, "internal server error");
+        assertProblem(response, 500, ApiExceptionHandler.INTERNAL);
         assertThat(response.body()).doesNotContain("simulated failure");
         assertThat(output.getOut())
                 .contains("\"level\":\"ERROR\"")
@@ -152,14 +156,7 @@ class EpochApiTest {
 
     @Test
     void echoesASafeRequestIdAndLogsItWithTheRequest(CapturedOutput output) throws Exception {
-        var response =
-                send(
-                        request("/epoch")
-                                .header("Content-Type", "application/json")
-                                .header("X-Request-ID", "trace-42")
-                                .POST(
-                                        BodyPublishers.ofString(
-                                                "{\"date\": \"2026-06-15T10:00:00Z\"}")));
+        var response = postJson("/epoch", VALID, "X-Request-ID", "trace-42");
 
         assertThat(response.headers().firstValue("X-Request-ID")).hasValue("trace-42");
         assertThat(output.getOut()).contains("trace-42").contains("POST /epoch 200");
@@ -167,15 +164,8 @@ class EpochApiTest {
 
     @Test
     void generatesARequestIdWhenAbsentOrUnsafe() throws Exception {
-        var absent = postJson("/epoch", "{\"date\": \"2026-06-15T10:00:00Z\"}");
-        var unsafe =
-                send(
-                        request("/epoch")
-                                .header("Content-Type", "application/json")
-                                .header("X-Request-ID", "bad\"id{}" + "x".repeat(100))
-                                .POST(
-                                        BodyPublishers.ofString(
-                                                "{\"date\": \"2026-06-15T10:00:00Z\"}")));
+        var absent = postJson("/epoch", VALID);
+        var unsafe = postJson("/epoch", VALID, "X-Request-ID", "bad\"id{}" + "x".repeat(100));
 
         assertThat(absent.headers().firstValue("X-Request-ID")).get().asString().hasSize(36);
         assertThat(unsafe.headers().firstValue("X-Request-ID")).get().asString().hasSize(36);
@@ -207,11 +197,14 @@ class EpochApiTest {
         return HTTP.send(builder.build(), BodyHandlers.ofString());
     }
 
-    private HttpResponse<String> postJson(String path, String body) throws Exception {
-        return send(
-                request(path)
-                        .header("Content-Type", "application/json")
-                        .POST(BodyPublishers.ofString(body)));
+    /** POSTs a JSON body; extraHeaders are name/value pairs. */
+    private HttpResponse<String> postJson(String path, String body, String... extraHeaders)
+            throws Exception {
+        var builder = request(path).header("Content-Type", "application/json");
+        if (extraHeaders.length > 0) {
+            builder.headers(extraHeaders);
+        }
+        return send(builder.POST(BodyPublishers.ofString(body)));
     }
 
     private static JsonNode json(HttpResponse<String> response) {

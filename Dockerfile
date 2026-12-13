@@ -10,9 +10,8 @@ COPY build.gradle settings.gradle ./
 COPY src ./src
 # Tests run in CI and `make test`, not here; the image build only packages.
 # The cache mount keeps downloaded dependencies between builds (BuildKit and Podman).
-# *-SNAPSHOT.jar matches the executable boot jar, not the "-plain" one.
 RUN --mount=type=cache,target=/root/.gradle \
-    gradle --no-daemon --quiet bootJar && cp build/libs/*-SNAPSHOT.jar /src/app.jar
+    gradle --no-daemon --quiet bootJar && cp build/libs/*.jar /src/app.jar
 
 # ---- Runtime stage: JRE only, non-root ----
 FROM eclipse-temurin:21-jre

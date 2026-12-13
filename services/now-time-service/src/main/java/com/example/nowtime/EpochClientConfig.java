@@ -23,7 +23,7 @@ public class EpochClientConfig {
                 .baseUrl(baseUrl)
                 .requestFactory(factory)
                 // Buffer the body so a Content-Length header is sent instead of chunked
-                // streaming; many servers (and our mock) expect Content-Length.
+                // streaming: epoch-service answers 411 without it, and so may other servers.
                 // (Spring 7 removed factory.setOutputStreaming(false); this is its replacement.)
                 .bufferContent((uri, method) -> true)
                 .build();
