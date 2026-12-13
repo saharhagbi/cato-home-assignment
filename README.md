@@ -268,6 +268,9 @@ between runs, so where does the unchanged partner's image come from? There were 
   change;
 - one job that builds every image once and runs every step on those images.
 
+Here both images are built on every run either way, because the throwaway registry has no
+partner image to pull. The options differ only in whether an image can be built twice.
+
 We chose the second. No image is built twice, and every step tests exactly the artifact that
 gets published; the price is that the services run one after the other instead of in
 parallel. **In a production system the partner would not be built at all:** the job would

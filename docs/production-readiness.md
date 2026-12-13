@@ -21,22 +21,17 @@ never reach the JVM. Inside the service, a token-bucket filter
 
 ## Dependabot
 
-**What.** GitHub's bot that opens pull requests when a dependency has a new version or a
-published vulnerability: Gradle libraries and plugins, Docker base images, and the GitHub
-Actions used by CI.
+**What.** A GitHub bot that opens a pull request when a dependency has a new version or a
+known vulnerability. It covers Gradle libraries, Docker base images and GitHub Actions.
 
-**Why.** Security fixes only help once they are applied. The CI image scan already reports
-known CVEs; Dependabot turns new versions into ready-to-merge upgrade pull requests, and the
-existing pipeline (tests, integration tests, scan) proves each upgrade before it is merged.
-It also keeps the SHA-pinned actions current, which pinning otherwise freezes.
+**Why.** A security fix helps only once it is applied. The image scan shows known CVEs;
+Dependabot opens the upgrade, and the CI pipeline tests it before merge. It also keeps the
+SHA-pinned actions up to date.
 
-**How.** A `.github/dependabot.yml` with one entry per ecosystem and directory:
-`gradle` for `services/epoch-service`, `services/now-time-service` and `integration-tests`;
-`docker` for `/` (the Dockerfile); `github-actions` for `/`. Run weekly, and group minor and
-patch updates so the pull requests stay reviewable. Dependabot proposes a base-image update
-only when the reference changes, so the Dockerfile's base images should be pinned by digest
-(`eclipse-temurin:21-jre@sha256:...`); the image references inside `scripts/` are outside its
-reach and need a manual update or a Renovate regex rule.
+**How.** Add `.github/dependabot.yml` with one entry per ecosystem: `gradle` for each of the
+three Gradle builds, `docker` and `github-actions` for `/`. Run it weekly and group minor and
+patch updates. Pin the Dockerfile's base images by digest so Dependabot can update them.
+Dependabot does not read the image names in `scripts/`; update those by hand.
 
 ## Metrics endpoint
 
