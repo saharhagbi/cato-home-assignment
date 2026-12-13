@@ -31,7 +31,7 @@ class ServicesIntegrationTest {
 
     // How far /now may be from this test's clock. They are different clocks: /now reads the
     // container's, this test reads the host's. On Linux (and CI) they are the same clock. On
-    // macOS/Windows containers run in a VM whose clock can fall minutes behind after the laptop
+    // macOS containers run in a VM whose clock can fall minutes behind after the laptop
     // sleeps. 5 minutes absorbs that, and a broken /now (e.g. "now is 0") is off by years.
     private static final long CLOCK_TOLERANCE_SECONDS = 300;
 

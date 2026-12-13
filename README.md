@@ -48,7 +48,7 @@ Independence is what lets CI test and publish one service without touching the o
 | Run unit tests (`make test`) | Any JDK 17 or newer. Gradle and, if missing, JDK 21 are downloaded automatically |
 | Run integration tests (`make integration-test`) | Both of the above |
 
-macOS and Linux work as-is; on Windows use WSL 2. Nothing else is installed: images are built
+Supported: macOS and Linux. **Windows is not supported.** Nothing else is installed: images are built
 inside containers.
 
 ## Run it
@@ -256,7 +256,7 @@ localhost-only ports.
 **Integration tests with Testcontainers.** The tests start the containers themselves. They
 need only a Docker socket and a JDK, not a particular compose version, which makes them the
 most portable option for running on another machine. The clock check allows 5 minutes,
-because on macOS and Windows containers run in a VM whose clock can fall behind after the
+because on macOS containers run in a VM whose clock can fall behind after the
 laptop sleeps; a broken `/now` is off by years, so the check still catches it.
 
 **One CI job that builds every image once.** The question: the integration test needs both
