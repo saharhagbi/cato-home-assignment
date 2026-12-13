@@ -48,7 +48,7 @@ Independence is what lets CI test and publish one service without touching the o
 | Run unit tests (`make test`) | Any JDK 17 or newer. Gradle and, if missing, JDK 21 are downloaded automatically |
 | Run integration tests (`make integration-test`) | Both of the above |
 
-macOS and Linux work as-is; on Windows use WSL 2. Nothing else is installed: images are built
+Supported: macOS and Linux. **Windows is not supported.** Nothing else is installed: images are built
 inside containers.
 
 ## Run it
@@ -219,71 +219,55 @@ make build && make registry && make publish   # the simulated publishing, to a l
 
 ## Assumptions and design decisions
 
-**Assumption: now-time-service is given code.** Its behaviour is not changed (apart from one
-edge case caused by the upgrade, see below): it still sends the current time with a
-fractional-second part, still answers a bare 500 when epoch-service fails, and
-keeps its own README, mock server and script. It was copied unchanged first (commit
-`66655f9`), so every later change to it shows as a separate diff.
+**Assumption: now-time-service is given code.** I did not change what it does. It still sends
+the time with fractions of a second, and still answers a plain 500 when epoch-service fails.
+It was first copied as-is (commit `66655f9`), so every later change to it is easy to see.
 
-**Decision: upgrade now-time-service to Spring Boot 4.1.** The 3.5 line it shipped with left
-open-source support on 30 June 2026. The upgrade changed only what it requires: the Boot
-version, the renamed web starter (`spring-boot-starter-web` → `spring-boot-starter-webmvc`),
-the JUnit launcher Gradle 9 needs, the Gradle 9 compatible toolchain plugin, and one line of
-code. Spring 7 removed `setOutputStreaming(false)`, and `RestClient.bufferContent(...)`
-replaces it, so the request still carries a `Content-Length`. Separately, commit `5bee45c`
-applies the repository's formatter to it (formatting only), so both services pass the same
-check. One side effect of the upgrade:
-Jackson 3 rejects a `null` for a primitive, so a malformed epoch-service reply such as
-`{"epoch": null}` now gives a 500 instead of `now is 0`. A correct reply is unaffected.
+**Decision: upgrade now-time-service to Spring Boot 4.1.** Its old version, 3.5, lost free
+support on 30 June 2026. I changed only what the upgrade needs: versions, one renamed
+dependency (`spring-boot-starter-web` is now `spring-boot-starter-webmvc`) and one line of code
+(`bufferContent(...)`, so the request still has a `Content-Length`). Commit `5bee45c` only
+formats the code. One side effect: a broken reply like `{"epoch": null}` now gives a 500
+instead of `now is 0`.
 
-**epoch-service in Java and Spring Boot.** Same stack as now-time-service, so one Dockerfile,
-one toolchain and one set of conventions serve both. Framework features do the work where
-they can: health probes, JSON logging and graceful shutdown are configuration, and the
-problem-details errors reuse Spring's handler with only the messages overridden.
+**epoch-service uses Java and Spring Boot.** It is the same stack as now-time-service, so both
+share one Dockerfile and one set of tools. Spring does most of the work: health checks, JSON
+logs, graceful shutdown and error responses are mostly configuration.
 
-**Strict input.** A date-time without an offset is rejected rather than assumed to be UTC,
-because a wrong epoch is worse than a clear 400. The body limit, 1 KB where a valid request
-is about 40 bytes, is checked before the body is read. A chunked body cannot be checked up
-front, so it gets a 411. A 5-second connection timeout keeps slow senders from holding
-threads.
+**Strict input.** A date without a time zone offset gets a 400. Guessing UTC could give a
+wrong answer, and a clear error is better. The body limit (1 KB) is checked before the body is
+read. A body with no `Content-Length` gets a 411, because its size can't be checked first.
 
-**One Dockerfile, hardened containers.** Multi-stage build; the runtime image is a JRE base
-image plus the jar (no JDK, Gradle or sources) and runs as a non-root user. The JVM sizes its heap to the container's
-memory and exits on out-of-memory so the restart policy replaces it. Compose adds a read-only
-filesystem, no Linux capabilities, no privilege escalation, a restart policy and
-localhost-only ports.
+**One Dockerfile, locked-down containers.** The final image has only a Java runtime and the
+app, and runs as a normal user, not root. Compose adds a read-only file system, no extra
+permissions, a restart policy, and ports open only on localhost.
 
-**Integration tests with Testcontainers.** The tests start the containers themselves. They
-need only a Docker socket and a JDK, not a particular compose version, which makes them the
-most portable option for running on another machine. The clock check allows 5 minutes,
-because on macOS and Windows containers run in a VM whose clock can fall behind after the
-laptop sleeps; a broken `/now` is off by years, so the check still catches it.
+**Integration tests with Testcontainers.** The test starts the containers itself. It needs
+only Docker and a JDK, so it runs the same on macOS, Linux and CI. The clock check allows 5 minutes,
+because on macOS the containers' clock can fall behind after the laptop sleeps. A broken
+`/now` is wrong by years, so the check still catches it.
 
-**One CI job that builds every image once.** The question: the integration test needs both
-services' images even when only one changed, and the simulated registry keeps nothing
-between runs, so where does the unchanged partner's image come from? There were two options:
+**One CI job builds every image once.** The question: the integration test needs both images,
+even when only one service changed. Where does the other image come from? Our registry is
+thrown away after each run, so there is nothing to pull. Both images must be built every run.
+The options were:
 
-- one job per service, each also building its partner, so images are built twice when both
-  change;
-- one job that builds every image once and runs every step on those images.
+- one job per service, each also building the other service: an image can be built twice;
+- one job that builds both images once and runs every step on them.
 
-Here both images are built on every run either way, because the throwaway registry has no
-partner image to pull. The options differ only in whether an image can be built twice.
+We chose the second: no image is built twice, and the tests check the exact image that gets
+published. The cost: the services run one after the other, not in parallel.
+**In a real production system** we would build only the changed service, and pull the other
+one's latest image (e.g. `<registry>/now-time-service:latest`) from the registry.
 
-We chose the second. No image is built twice, and every step tests exactly the artifact that
-gets published; the price is that the services run one after the other instead of in
-parallel. **In a production system the partner would not be built at all:** the job would
-pull its last released image (e.g. `<registry>/now-time-service:latest`) from the real registry
-and test the changed service against it.
+**The vulnerability scan only reports.** A new security issue in a base image should be seen,
+but should not block unrelated changes. Today (2026-12-13) it finds four HIGH issues, all in
+the base image, and the fix will come with its next release.
 
-**Vulnerability scan is report-only.** A newly disclosed CVE in a base image should be seen
-but must not block unrelated changes. As of 2026-12-13 it reports four HIGH findings, all
-in the base image's glibc, whose fix arrives with the next base-image release.
+**Supply chain.** GitHub Actions are pinned to exact commits and the tool images to exact
+digests. The CI token can only read. The Gradle wrapper is checked on every run.
 
-**Supply chain.** GitHub Actions are pinned to commit SHAs, the scanner and registry images
-to digests; the workflow token is read-only; the Gradle wrapper jar is verified on every run.
-
-What a production deployment would add is in
+What a production system would also need is in
 [docs/production-readiness.md](docs/production-readiness.md).
 
 ## Known limitations
